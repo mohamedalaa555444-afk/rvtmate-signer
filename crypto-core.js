@@ -21,6 +21,7 @@
 
   const REQUEST_HEADER_V4 = "GOAT-ACTIVATION-REQUEST-V4";
   const REQUEST_HEADER_V5 = "GOAT-ACTIVATION-REQUEST-V5";
+  const REQUEST_HEADER_V6 = "GOAT-ACTIVATION-REQUEST-V6";
   const REQUIRED_TPM_PROVIDER = "Microsoft Platform Crypto Provider";
   const REQUIRED_TPM_KEY_BITS = 2048;
   const REQUIRED_RSA2048_BYTES = 256;
@@ -544,11 +545,12 @@
 
     const isV4 = lines[0] === REQUEST_HEADER_V4;
     const isV5 = lines[0] === REQUEST_HEADER_V5;
-    if (!isV4 && !isV5) {
-      throw new Error("Only TPM-signed RVTMate Activation Request V4 or V5 files are accepted.");
+    const isV6 = lines[0] === REQUEST_HEADER_V6;
+    if (!isV4 && !isV5 && !isV6) {
+      throw new Error("Only TPM-signed RVTMate Activation Request V4, V5, or V6 files are accepted.");
     }
-    const requestVersion = isV5 ? 5 : 4;
-    const expectedLines = isV5 ? 19 : 17;
+    const requestVersion = isV6 ? 6 : (isV5 ? 5 : 4);
+    const expectedLines = isV6 ? 20 : (isV5 ? 19 : 17);
     if (lines.length !== expectedLines) {
       throw new Error(`Invalid Activation Request V${requestVersion} structure (expected ${expectedLines} lines, got ${lines.length}).`);
     }
@@ -573,14 +575,22 @@
 
     let trialEligibilityClosed = false;
     let trialConsumed = false;
+    let tpmSpecVersion = "";
     let sigStart = 15;
-    if (isV5) {
+    if (isV5 || isV6) {
       trialEligibilityClosed = readBoolFlag(lines[15], "TRIAL_ELIGIBILITY_CLOSED");
       trialConsumed = readBoolFlag(lines[16], "TRIAL_CONSUMED");
       if (trialConsumed && !trialEligibilityClosed) {
         throw new Error("The signed trial status is inconsistent.");
       }
       sigStart = 17;
+    }
+    if (isV6) {
+      tpmSpecVersion = readField(lines[17], "TPM_SPEC_VERSION");
+      if (tpmSpecVersion !== "2.0" && tpmSpecVersion !== "1.2") {
+        throw new Error("The Activation Request TPM_SPEC_VERSION is invalid.");
+      }
+      sigStart = 18;
     }
 
     const idSig = base64ToBytes(readField(lines[sigStart], "TPM_IDENTITY_SIGNATURE"));
@@ -635,7 +645,10 @@
 
     return {
       requestVersion,
-      hasSignedTrialStatus: isV5,
+      hasSignedTrialStatus: requestVersion >= 5,
+      hasSignedTpmSpecVersion: requestVersion >= 6,
+      tpmSpecVersion,
+      isLegacyTpm12: tpmSpecVersion === "1.2",
       trialEligibilityClosed,
       trialConsumed,
       requestId,
@@ -697,7 +710,7 @@
 
     if (normType === "TRIAL") {
       if (!activationRequest.hasSignedTrialStatus) {
-        throw new Error("Free Trial requires a TPM-signed Activation Request V5.");
+        throw new Error("Free Trial requires a TPM-signed Activation Request V5 or V6.");
       }
       if (activationRequest.trialEligibilityClosed || activationRequest.trialConsumed) {
         throw new Error("FREE TRIAL ALREADY USED: This device is no longer eligible for a free trial.");

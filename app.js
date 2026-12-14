@@ -296,7 +296,7 @@
       let trialBadgeText = "";
       let boxKind = "ok";
       if (!req.hasSignedTrialStatus) {
-        trialBadgeText = "V4 (مدفوع/دائم فقط — الترايل يتطلب V5)";
+        trialBadgeText = "V4 (مدفوع/دائم فقط — الترايل يتطلب V5/V6)";
       } else if (req.trialEligibilityClosed || req.trialConsumed) {
         trialBadgeText = "❌ غير مؤهل للـ Trial (مستهلك مسبقاً)";
         boxKind = "warn";
@@ -307,8 +307,20 @@
         trialBadgeText = "✅ مؤهل للـ Free Trial (30 يوم)";
       }
 
-      badge.className = "badge ok";
-      badge.textContent = `V${req.requestVersion} موثّق ✓`;
+      let tpmHardwareText = "غير محدد (طلب قديم V" + req.requestVersion + ")";
+      if (req.hasSignedTpmSpecVersion) {
+        if (req.isLegacyTpm12) {
+          tpmHardwareText = "⚠️ TPM 1.2 (جهاز شركة قديم — مفاتيح هاردوير + ساعة جلسة، راجع قبل الـ Trial)";
+          if (boxKind === "ok") boxKind = "warn";
+        } else {
+          tpmHardwareText = `✅ TPM ${req.tpmSpecVersion} (ساعة هاردوير دائمة)`;
+        }
+      }
+
+      badge.className = req.isLegacyTpm12 ? "badge warn" : "badge ok";
+      badge.textContent = req.hasSignedTpmSpecVersion
+        ? `V${req.requestVersion} · TPM ${req.tpmSpecVersion} ✓`
+        : `V${req.requestVersion} موثّق ✓`;
 
       showBox(
         box,
@@ -317,6 +329,7 @@
          <div class="kv">
            <div class="k">Machine ID</div><div class="v">${escapeHtml(req.machineId)}</div>
            <div class="k">Created UTC</div><div class="v">${escapeHtml(C.formatUtcTicks(req.createdUtcTicks))}</div>
+           <div class="k">شريحة TPM</div><div class="v" style="direction:rtl;text-align:right;font-family:inherit;">${escapeHtml(tpmHardwareText)}</div>
            <div class="k">حالة Trial</div><div class="v" style="direction:rtl;text-align:right;font-family:inherit;">${escapeHtml(trialBadgeText)}</div>
          </div>`
       );
@@ -541,7 +554,8 @@
             data: new TextEncoder().encode(res.licenseText),
           });
           okCount++;
-          reportLines.push(`[OK]   ${file.name} | ${req.machineId} | ${res.licenseId}`);
+          const tpmTag = req.hasSignedTpmSpecVersion ? `TPM ${req.tpmSpecVersion}` : `V${req.requestVersion}`;
+          reportLines.push(`[OK]   ${file.name} | ${req.machineId} | ${tpmTag} | ${res.licenseId}`);
         } catch (err) {
           failCount++;
           reportLines.push(`[FAIL] ${file.name} | ${err.message}`);
