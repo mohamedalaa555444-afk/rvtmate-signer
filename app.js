@@ -309,18 +309,23 @@
 
       let tpmHardwareText = "غير محدد (طلب قديم V" + req.requestVersion + ")";
       if (req.hasSignedTpmSpecVersion) {
-        if (req.isLegacyTpm12) {
-          tpmHardwareText = "⚠️ TPM 1.2 (جهاز شركة قديم — مفاتيح هاردوير + ساعة جلسة، راجع قبل الـ Trial)";
+        if (req.isNoTpmEnterprise) {
+          tpmHardwareText = "⚠️ بدون TPM (Enterprise Software KSP — يتطلب موافقتك لإصدار رخصة V4)";
+          if (boxKind === "ok") boxKind = "warn";
+        } else if (req.isLegacyTpm12) {
+          tpmHardwareText = "⚠️ TPM 1.2 (جهاز شركة قديم — مفاتيح هاردوير + ساعة جلسة)";
           if (boxKind === "ok") boxKind = "warn";
         } else {
           tpmHardwareText = `✅ TPM ${req.tpmSpecVersion} (ساعة هاردوير دائمة)`;
         }
       }
 
-      badge.className = req.isLegacyTpm12 ? "badge warn" : "badge ok";
-      badge.textContent = req.hasSignedTpmSpecVersion
-        ? `V${req.requestVersion} · TPM ${req.tpmSpecVersion} ✓`
-        : `V${req.requestVersion} موثّق ✓`;
+      badge.className = (req.isLegacyTpm12 || req.isNoTpmEnterprise) ? "badge warn" : "badge ok";
+      badge.textContent = req.isNoTpmEnterprise
+        ? `V${req.requestVersion} · NO-TPM ⚠️`
+        : (req.hasSignedTpmSpecVersion
+            ? `V${req.requestVersion} · TPM ${req.tpmSpecVersion} ✓`
+            : `V${req.requestVersion} موثّق ✓`);
 
       showBox(
         box,
@@ -430,6 +435,22 @@
       }
     }
 
+    let allowEnterpriseNoTpm = false;
+    if (verifiedSingleReq.isNoTpmEnterprise) {
+      const approved = window.confirm(
+        "⚠️ جهاز بدون شريحة TPM (Enterprise No-TPM)\n\n" +
+        "هذا الجهاز لا يحتوي على TPM مفعّل (Microsoft Software KSP).\n" +
+        "• أجهزة TPM 2.0 مرفوض تشغيل هذه الرخصة عليها تماماً (Zero-Downgrade).\n" +
+        "• باقي طبقات الحماية (C++ Native + بصمة الهاردوير + DPAPI + كشف ترجيع الساعة) مفعّلة بالكامل.\n\n" +
+        "هل توافق صراحةً على إصدار رخصة Enterprise V4 (SOFTWARE_KSP) لهذا الجهاز؟"
+      );
+      if (!approved) {
+        showBox(resBox, "warn", "تم الإلغاء (لم تتم الموافقة على وضع Enterprise No-TPM).");
+        return;
+      }
+      allowEnterpriseNoTpm = true;
+    }
+
     const btn = $("issueSingleBtn");
     btn.disabled = true;
     btn.textContent = "⏳ جاري التوقيع بـ RSA-4096...";
@@ -442,6 +463,7 @@
         licenseType: state.singleType,
         expiryDateYyyyMmDd: $("singleExpiryDate").value,
         allowedRevitVersions: Array.from(state.singleVersions),
+        allowEnterpriseNoTpm,
       });
       lastIssuedSingle = res;
       recordTrialHistory(verifiedSingleReq, res);
@@ -528,6 +550,8 @@
     let okCount = 0;
     let failCount = 0;
 
+    let batchNoTpmApproved = null;
+
     try {
       for (const file of batchFiles) {
         const stem = file.name.replace(/\.txt$/i, "");
@@ -537,6 +561,12 @@
           if (state.batchType === "TRIAL" && findTrialHistory(req)) {
             throw new Error("Blocked: Trial already issued for this device in local history.");
           }
+          if (req.isNoTpmEnterprise && batchNoTpmApproved === null) {
+            batchNoTpmApproved = window.confirm(
+              "⚠️ الدفعة تحتوي على أجهزة بدون شريحة TPM (Enterprise No-TPM).\n\n" +
+              "هل توافق صراحةً على إصدار رخص Enterprise V4 (SOFTWARE_KSP) لهذه الأجهزة داخل هذه الدفعة؟"
+            );
+          }
           const label = batchFiles.length > 1 ? `${company} - ${stem}` : company;
           const res = await C.issueLicense({
             unlockedKey,
@@ -545,6 +575,7 @@
             licenseType: state.batchType,
             expiryDateYyyyMmDd: $("batchExpiryDate").value,
             allowedRevitVersions: Array.from(state.batchVersions),
+            allowEnterpriseNoTpm: Boolean(batchNoTpmApproved),
           });
           recordTrialHistory(req, res);
 

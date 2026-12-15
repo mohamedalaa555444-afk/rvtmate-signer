@@ -1,4 +1,4 @@
-const CACHE_NAME = "rvtmate-signer-v2";
+const CACHE_NAME = "rvtmate-signer-v3";
 const ASSETS = [
   "./",
   "./index.html",

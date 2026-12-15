@@ -16,13 +16,18 @@
 
   const PRIVATE_KEY_HEADER = "GOAT-PRIVATE-KEY-V1";
   const SIGNED_LICENSE_HEADER = "GOAT-SIGNED-LICENSE-V1";
-  const PAYLOAD_HEADER = "GOAT-LICENSE-PAYLOAD-V3";
-  const SCHEMA_VERSION = "3";
+  const PAYLOAD_HEADER_V3 = "GOAT-LICENSE-PAYLOAD-V3";
+  const PAYLOAD_HEADER_V4 = "GOAT-LICENSE-PAYLOAD-V4";
+  const SCHEMA_VERSION_V3 = "3";
+  const SCHEMA_VERSION_V4 = "4";
+  const SECURITY_MODE_TPM = "TPM";
+  const SECURITY_MODE_SOFTWARE_KSP = "SOFTWARE_KSP";
 
   const REQUEST_HEADER_V4 = "GOAT-ACTIVATION-REQUEST-V4";
   const REQUEST_HEADER_V5 = "GOAT-ACTIVATION-REQUEST-V5";
   const REQUEST_HEADER_V6 = "GOAT-ACTIVATION-REQUEST-V6";
   const REQUIRED_TPM_PROVIDER = "Microsoft Platform Crypto Provider";
+  const ENTERPRISE_SOFTWARE_KSP_PROVIDER = "Microsoft Software Key Storage Provider";
   const REQUIRED_TPM_KEY_BITS = 2048;
   const REQUIRED_RSA2048_BYTES = 256;
   const REQUIRED_RSA4096_BYTES = 512;
@@ -587,7 +592,7 @@
     }
     if (isV6) {
       tpmSpecVersion = readField(lines[17], "TPM_SPEC_VERSION");
-      if (tpmSpecVersion !== "2.0" && tpmSpecVersion !== "1.2") {
+      if (tpmSpecVersion !== "2.0" && tpmSpecVersion !== "1.2" && tpmSpecVersion !== "NONE") {
         throw new Error("The Activation Request TPM_SPEC_VERSION is invalid.");
       }
       sigStart = 18;
@@ -618,8 +623,10 @@
     if (tpmIdentityKeySize !== REQUIRED_TPM_KEY_BITS || tpmStateKeySize !== REQUIRED_TPM_KEY_BITS) {
       throw new Error("Both TPM activation-proof keys must be RSA-2048.");
     }
-    if (tpmProvider !== REQUIRED_TPM_PROVIDER) {
-      throw new Error("TPM provider is not trusted.");
+    const isNoTpmEnterprise = isV6 && tpmSpecVersion === "NONE";
+    const expectedProvider = isNoTpmEnterprise ? ENTERPRISE_SOFTWARE_KSP_PROVIDER : REQUIRED_TPM_PROVIDER;
+    if (tpmProvider !== expectedProvider) {
+      throw new Error("Key storage provider is not trusted for this security mode.");
     }
 
     const computedIdFp = await computePublicKeyFingerprint(idMod, idExp);
@@ -649,6 +656,7 @@
       hasSignedTpmSpecVersion: requestVersion >= 6,
       tpmSpecVersion,
       isLegacyTpm12: tpmSpecVersion === "1.2",
+      isNoTpmEnterprise,
       trialEligibilityClosed,
       trialConsumed,
       requestId,
@@ -692,6 +700,7 @@
     expiryDateYyyyMmDd,
     allowedRevitVersions,
     issuedUtcTicksOverride,
+    allowEnterpriseNoTpm = false,
   }) {
     if (!unlockedKey || !unlockedKey.signingKey) {
       throw new Error("Unlock your production private key first.");
@@ -727,13 +736,23 @@
       throw new Error("License type must be TRIAL, SUBSCRIPTION, or PERPETUAL.");
     }
 
+    const isNoTpmEnterprise = Boolean(activationRequest.isNoTpmEnterprise);
+    if (isNoTpmEnterprise && !allowEnterpriseNoTpm) {
+      throw new Error(
+        "ENTERPRISE NO-TPM APPROVAL REQUIRED: This request is from a workstation without hardware TPM. Explicit owner approval is required to sign License V4 (SOFTWARE_KSP)."
+      );
+    }
+
     const normVersions = normalizeRevitVersions(allowedRevitVersions);
     const licenseId = randomUuidHexUpper();
     const keyId = normalizeKeyId(unlockedKey.keyId);
+    const payloadHeader = isNoTpmEnterprise ? PAYLOAD_HEADER_V4 : PAYLOAD_HEADER_V3;
+    const schemaVersion = isNoTpmEnterprise ? SCHEMA_VERSION_V4 : SCHEMA_VERSION_V3;
+    const securityMode = isNoTpmEnterprise ? SECURITY_MODE_SOFTWARE_KSP : SECURITY_MODE_TPM;
 
     const payloadLines = [
-      PAYLOAD_HEADER,
-      `SCHEMA=${utf8ToBase64(SCHEMA_VERSION)}`,
+      payloadHeader,
+      `SCHEMA=${utf8ToBase64(schemaVersion)}`,
       `LICENSE_ID=${utf8ToBase64(licenseId)}`,
       `KEY_ID=${utf8ToBase64(keyId)}`,
       `CUSTOMER=${utf8ToBase64(customer)}`,
@@ -746,6 +765,9 @@
       `EXPIRES_UTC_TICKS=${expiresTicks.toString()}`,
       `REVIT_VERSIONS=${utf8ToBase64(normVersions.join(";"))}`,
     ];
+    if (isNoTpmEnterprise) {
+      payloadLines.push(`SECURITY_MODE=${utf8ToBase64(securityMode)}`);
+    }
     const payloadBytes = utf8Enc.encode(payloadLines.join("\n"));
 
     const subtle = getSubtle();
@@ -776,6 +798,8 @@
       issuedUtcTicks: nowTicks,
       expiresUtcTicks: expiresTicks,
       licenseType: normType,
+      schemaVersion,
+      securityMode,
       customerName: customer,
       machineId: activationRequest.machineId,
       revitVersions: normVersions,
